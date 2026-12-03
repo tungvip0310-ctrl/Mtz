@@ -10,6 +10,23 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Sap xep lai file
+        run: |
+          if [ ! -d app ]; then
+            mkdir -p app/src/main/java/vn/tung/mtzkeeper
+            mv *.kt app/src/main/java/vn/tung/mtzkeeper/
+            mv AndroidManifest.xml app/src/main/
+            mv build.gradle.kts app/build.gradle.kts
+            cat > build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF
+          fi
+          find . -path ./.git -prune -o -type f -print
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
