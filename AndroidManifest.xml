@@ -6,6 +6,10 @@
 
     <queries>
         <package android:name="com.android.thememanager" />
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="*/*" />
+        </intent>
     </queries>
 
     <application

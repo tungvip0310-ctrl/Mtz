@@ -1,6 +1,10 @@
 package vn.tung.mtzkeeper
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.pm.PackageManager
+import android.os.StrictMode
 import android.content.ComponentName
 import android.content.ContentValues
 import android.content.Intent
@@ -31,6 +35,7 @@ class MainActivity : Activity() {
 
     private var pickedUri: Uri? = null
     private var pickedName: String = "theme.mtz"
+    private var lastUri: Uri? = null
 
     private lateinit var tvFile: TextView
     private lateinit var tvStatus: TextView
@@ -73,6 +78,13 @@ class MainActivity : Activity() {
         }
         btn("Mở cài đặt app Theme Manager (Buộc dừng / Xoá dữ liệu)") {
             startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$TM_PKG")))
+        }
+
+        btn("Dò Theme Manager (gửi kết quả cho em)") { probeThemeManager() }
+        btn("Sao chép nhật ký") {
+            (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager)
+                .setPrimaryClip(ClipData.newPlainText("log", Log.read(this)))
+            Toast.makeText(this, "Đã sao chép nhật ký", Toast.LENGTH_SHORT).show()
         }
 
         label("Danh sách package bị chặn mạng (cách nhau bằng dấu phẩy):")
@@ -179,21 +191,78 @@ class MainActivity : Activity() {
         }
         Log.add(this, "Đã chép tới $path")
 
-        // Cách MTZ Tester dùng: gọi thẳng activity ApplyThemeForScreenshot với đường dẫn file thật.
-        val intent = Intent().apply {
+        val contentUri = lastUri
+        val tries = mutableListOf<Pair<String, Intent>>()
+
+        // Cách 1: activity ApplyThemeForScreenshot (MTZ Tester dùng)
+        tries += "ApplyThemeForScreenshot" to Intent().apply {
             component = ComponentName(TM_PKG, TM_APPLY)
             putExtra("api_called_from", TM_PKG)
             putExtra("theme_file_path", path)
             flags = Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
-        try {
-            startActivity(intent)
-            Log.add(this, "Đã gọi Theme Manager apply (ApplyThemeForScreenshot)")
-        } catch (e: Exception) {
-            Log.add(this, "Không gọi được ApplyThemeForScreenshot: ${e.javaClass.simpleName}")
-            Log.add(this, "→ Mở Theme Manager, tự chọn file trong Download/MtzKeeper")
-            packageManager.getLaunchIntentForPackage(TM_PKG)?.let { startActivity(it) }
+        // Cách 2: mở file bằng Theme Manager qua content:// URI
+        if (contentUri != null) {
+            for (mime in listOf("application/x-mtz", "application/zip", "application/octet-stream", "*/*")) {
+                tries += "VIEW content $mime" to Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(contentUri, mime)
+                    setPackage(TM_PKG)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            }
         }
+        // Cách 3: mở file bằng Theme Manager qua file:// (đường dẫn thật)
+        StrictMode.setVmPolicy(StrictMode.VmPolicy.Builder().build())
+        for (mime in listOf("application/x-mtz", "application/zip", "*/*")) {
+            tries += "VIEW file $mime" to Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(Uri.fromFile(File(path)), mime)
+                setPackage(TM_PKG)
+            }
+        }
+
+        for ((name, intent) in tries) {
+            val ok = try { startActivity(intent); true } catch (e: Exception) {
+                Log.add(this, "✗ $name: ${e.javaClass.simpleName}"); false
+            }
+            if (ok) { Log.add(this, "✓ Đã gửi cho Theme Manager bằng: $name"); return }
+        }
+
+        // Cuối cùng: cho anh chọn app mở file (MTZ Tester, v.v.)
+        if (contentUri != null) {
+            val view = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(contentUri, "*/*")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            try {
+                startActivity(Intent.createChooser(view, "Mở .mtz bằng"))
+                Log.add(this, "→ Mở hộp chọn app"); return
+            } catch (_: Exception) {}
+        }
+        Log.add(this, "→ Không cách nào được. Bấm 'Dò Theme Manager' rồi gửi nhật ký cho em")
+    }
+
+    /** Ghi ra nhật ký: phiên bản Theme Manager + các activity mở từ ngoài được. */
+    private fun probeThemeManager() {
+        try {
+            @Suppress("DEPRECATION")
+            val pi = packageManager.getPackageInfo(TM_PKG, PackageManager.GET_ACTIVITIES)
+            Log.add(this, "=== Theme Manager ${pi.versionName} (${pi.longVersionCode}) ===")
+            val acts = pi.activities ?: emptyArray()
+            Log.add(this, "Tổng activity: ${acts.size}, exported:")
+            acts.filter { it.exported }.forEach { Log.add(this, "  ${it.name}") }
+        } catch (e: Exception) {
+            Log.add(this, "Không đọc được Theme Manager: ${e.javaClass.simpleName}")
+        }
+        // Ai nhận mở file .mtz?
+        val probe = lastUri ?: Uri.parse("content://media/external/downloads/1")
+        for (mime in listOf("application/x-mtz", "application/zip", "application/octet-stream", "*/*")) {
+            val i = Intent(Intent.ACTION_VIEW).setDataAndType(probe, mime)
+            @Suppress("DEPRECATION")
+            val list = packageManager.queryIntentActivities(i, 0)
+                .map { it.activityInfo.packageName + "/" + it.activityInfo.name.substringAfterLast('.') }
+            Log.add(this, "VIEW $mime → ${list.take(6).joinToString()}")
+        }
+        Log.add(this, "=== Hết. Bấm 'Sao chép nhật ký' rồi dán gửi em ===")
     }
 
     /** Chép vào Download/MtzKeeper/ để tiến trình Theme Manager đọc được bằng đường dẫn file. */
@@ -210,6 +279,7 @@ class MainActivity : Activity() {
             contentResolver.openInputStream(src)!!.use { it.copyTo(out) }
         }
         contentResolver.update(target, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+        lastUri = target
         @Suppress("DEPRECATION")
         val real = contentResolver.query(target, arrayOf(MediaStore.Downloads.DATA), null, null, null)?.use {
             if (it.moveToFirst()) it.getString(0) else null
